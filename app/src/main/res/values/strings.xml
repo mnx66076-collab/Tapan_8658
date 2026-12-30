@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mikasa</string>
+    <string name="accessibility_service_label">Mikasa Screen Assistant</string>
+    <string name="accessibility_service_description">Allows Mikasa to inspect visible screen controls, attach UI context to your messages, and help you navigate when you explicitly enable Access in Settings. Screen data is never sent until you send a message.</string>
+</resources>
