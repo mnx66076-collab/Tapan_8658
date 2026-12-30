@@ -16,6 +16,7 @@
 # Keep Mikasa data models and AccessibilityService entry points
 -keep class com.example.mikasa.data.** { *; }
 -keep public class com.example.mikasa.accessibility.MikasaAccessibilityService extends android.accessibilityservice.AccessibilityService { *; }
+-keep public class com.example.mikasa.service.LiveCallForegroundService extends android.app.Service { *; }
 -keep public class com.example.mikasa.MainActivity extends androidx.activity.ComponentActivity { *; }
 -keep public class com.example.mikasa.MikasaApplication extends android.app.Application { *; }
 

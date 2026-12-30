@@ -50,6 +50,18 @@ sealed class TtsResult {
     data class Failure(val error: String) : TtsResult()
 }
 
+sealed class MediaGenResult {
+    data class Success(
+        val mediaType: MediaType,
+        val mediaUrl: String, // https URL or data:image/...;base64,...
+        val model: String,
+        val latencyMs: Long,
+        val revisedPrompt: String? = null,
+    ) : MediaGenResult()
+
+    data class Failure(val error: String, val latencyMs: Long = 0L) : MediaGenResult()
+}
+
 private class HttpFailure(message: String, val status: Int?) : IOException(message)
 
 class AiClient {
@@ -545,6 +557,164 @@ class AiClient {
             TtsResult.Failure("Cloud voice timed out.")
         } catch (e: IOException) {
             TtsResult.Failure("Cloud voice unavailable.")
+        }
+    }
+
+    private fun mediaEndpointUrl(baseRaw: String, suffix: String): String {
+        val parsed = validateHttpsUrl(baseRaw.ifBlank { "https://api.x.ai/v1" })
+        val path = parsed.encodedPath.trimEnd('/')
+        val root = when {
+            path.endsWith("/chat/completions") -> path.removeSuffix("/chat/completions")
+            path.endsWith("/v1") || path.endsWith("/openai") -> path
+            path.isEmpty() || path == "/" -> "/v1"
+            else -> path
+        }
+        return parsed.newBuilder()
+            .encodedPath("$root/$suffix")
+            .query(null)
+            .fragment(null)
+            .build()
+            .toString()
+    }
+
+    suspend fun generateImage(
+        settings: Settings,
+        prompt: String,
+    ): MediaGenResult {
+        val started = System.currentTimeMillis()
+        val trimmedPrompt = prompt.trim()
+        if (trimmedPrompt.isEmpty()) {
+            return MediaGenResult.Failure("Describe the image first.")
+        }
+        val key = try {
+            cleanKey(settings.apiKey)
+        } catch (e: IllegalArgumentException) {
+            return MediaGenResult.Failure(e.message ?: "Add an API key in Settings.")
+        }
+        val url = try {
+            mediaEndpointUrl(settings.baseUrl, "images/generations")
+        } catch (e: IllegalArgumentException) {
+            return MediaGenResult.Failure(e.message ?: "Invalid Base URL.")
+        }
+        val model = settings.imageModel.trim().ifBlank { "grok-2-image" }
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("prompt", trimmedPrompt)
+            put("n", 1)
+            put("response_format", "b64_json")
+        }.toString()
+
+        return try {
+            val res = executePost(url, key, payload, settings.timeoutMs.coerceAtLeast(30_000))
+            if (res.first !in 200..299) {
+                // Retry once without response_format in case provider only returns URLs
+                val fallbackPayload = JSONObject().apply {
+                    put("model", model)
+                    put("prompt", trimmedPrompt)
+                    put("n", 1)
+                }.toString()
+                val retryRes = if (res.first == 400) {
+                    executePost(url, key, fallbackPayload, settings.timeoutMs.coerceAtLeast(30_000))
+                } else res
+                if (retryRes.first !in 200..299) {
+                    return MediaGenResult.Failure(
+                        errorFromBody(retryRes.first, retryRes.second),
+                        (System.currentTimeMillis() - started).coerceAtLeast(0L),
+                    )
+                }
+                parseImageGenResponse(retryRes.second, model, retryRes.third)
+            } else {
+                parseImageGenResponse(res.second, model, res.third)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            MediaGenResult.Failure(
+                e.message ?: "Image generation failed.",
+                (System.currentTimeMillis() - started).coerceAtLeast(0L),
+            )
+        }
+    }
+
+    private fun parseImageGenResponse(raw: String, model: String, latencyMs: Long): MediaGenResult {
+        return runCatching {
+            val root = JSONObject(raw)
+            val first = root.optJSONArray("data")?.optJSONObject(0)
+                ?: return MediaGenResult.Failure("No image returned by model.", latencyMs)
+            val revised = first.optString("revised_prompt").takeIf { it.isNotBlank() }
+            val b64 = first.optString("b64_json")
+            val remoteUrl = first.optString("url")
+            val mediaUrl = when {
+                b64.isNotBlank() -> "data:image/png;base64,$b64"
+                remoteUrl.startsWith("https://") -> remoteUrl
+                else -> return MediaGenResult.Failure("Image response was empty.", latencyMs)
+            }
+            MediaGenResult.Success(MediaType.IMAGE, mediaUrl, model, latencyMs, revised)
+        }.getOrElse {
+            MediaGenResult.Failure("Unreadable image response.", latencyMs)
+        }
+    }
+
+    suspend fun generateVideo(
+        settings: Settings,
+        prompt: String,
+    ): MediaGenResult {
+        val started = System.currentTimeMillis()
+        val trimmedPrompt = prompt.trim()
+        if (trimmedPrompt.isEmpty()) {
+            return MediaGenResult.Failure("Describe the video first.")
+        }
+        val key = try {
+            cleanKey(settings.apiKey)
+        } catch (e: IllegalArgumentException) {
+            return MediaGenResult.Failure(e.message ?: "Add an API key in Settings.")
+        }
+        val url = try {
+            mediaEndpointUrl(settings.baseUrl, "videos/generations")
+        } catch (e: IllegalArgumentException) {
+            return MediaGenResult.Failure(e.message ?: "Invalid Base URL.")
+        }
+        val model = settings.videoModel.trim().ifBlank { "grok-imagine-video" }
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("prompt", trimmedPrompt)
+        }.toString()
+
+        return try {
+            val res = executePost(url, key, payload, settings.timeoutMs.coerceAtLeast(45_000))
+            if (res.first !in 200..299) {
+                return MediaGenResult.Failure(
+                    errorFromBody(res.first, res.second),
+                    (System.currentTimeMillis() - started).coerceAtLeast(0L),
+                )
+            }
+            val root = JSONObject(res.second)
+            val directUrl = root.optJSONObject("video")?.optString("url")
+                ?.takeIf { it.startsWith("https://") }
+                ?: root.optJSONArray("data")?.optJSONObject(0)?.optString("url")
+                    ?.takeIf { it.startsWith("https://") }
+                ?: root.optString("url").takeIf { it.startsWith("https://") }
+
+            if (directUrl != null) {
+                MediaGenResult.Success(MediaType.VIDEO, directUrl, model, res.third)
+            } else {
+                val requestId = root.optString("request_id").ifBlank { root.optString("id") }
+                if (requestId.isNotBlank()) {
+                    MediaGenResult.Failure(
+                        "Video job queued (id: $requestId). Paste the resulting https:// .mp4 URL in chat once ready.",
+                        res.third,
+                    )
+                } else {
+                    MediaGenResult.Failure("No video URL returned by provider.", res.third)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            MediaGenResult.Failure(
+                e.message ?: "Video generation failed.",
+                (System.currentTimeMillis() - started).coerceAtLeast(0L),
+            )
         }
     }
 }

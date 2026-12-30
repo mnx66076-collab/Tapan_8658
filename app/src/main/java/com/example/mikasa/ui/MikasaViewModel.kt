@@ -24,6 +24,8 @@ import com.example.mikasa.data.DeviceVoiceInfo
 import com.example.mikasa.data.IN_APP_SCREEN_NODES
 import com.example.mikasa.data.LogItem
 import com.example.mikasa.data.LogLevel
+import com.example.mikasa.data.MediaGenResult
+import com.example.mikasa.data.MediaType
 import com.example.mikasa.data.Message
 import com.example.mikasa.data.PermState
 import com.example.mikasa.data.PermissionsState
@@ -34,7 +36,11 @@ import com.example.mikasa.data.Settings
 import com.example.mikasa.data.SkydiveState
 import com.example.mikasa.data.SkydiveStatus
 import com.example.mikasa.data.VoiceCommand
+import com.example.mikasa.data.detectInlineMedia
 import com.example.mikasa.data.sanitizeLog
+import com.example.mikasa.service.LiveCallControlEvent
+import com.example.mikasa.service.LiveCallEventBus
+import com.example.mikasa.service.LiveCallForegroundService
 import com.example.mikasa.util.ImageUtils
 import com.example.mikasa.voice.SpeechCallbacks
 import com.example.mikasa.voice.TtsController
@@ -130,6 +136,14 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(screenNodes = merged) }
             }
         }
+        viewModelScope.launch {
+            LiveCallEventBus.events.collect { event ->
+                when (event) {
+                    LiveCallControlEvent.TOGGLE_MUTE -> if (callActive) toggleCallMute()
+                    LiveCallControlEvent.END_CALL -> if (callActive) endLiveCall()
+                }
+            }
+        }
     }
 
     fun refreshPermissions() {
@@ -140,6 +154,7 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             true
         }
+        val overlayGranted = LiveCallForegroundService.canDrawOverlay(app)
         val a11yEnabled = MikasaAccessibilityService.isServiceEnabled(app)
         val a11yConnected = MikasaAccessibilityService.isConnected.value
         _uiState.update { state ->
@@ -153,6 +168,7 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                         state.permissions.notifications == PermState.DENIED -> PermState.DENIED
                         else -> PermState.UNKNOWN
                     },
+                    overlayGranted = overlayGranted,
                     accessibilityServiceEnabled = a11yEnabled,
                     accessibilityServiceConnected = a11yConnected,
                 )
@@ -259,6 +275,26 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openOverlayPermissionSettings() {
+        val opened = LiveCallForegroundService.openOverlayPermissionSettings(app)
+        if (!opened) {
+            setNotice("Could not open Overlay permission settings.")
+        } else {
+            pushLog(LogLevel.INFO, "Opened Overlay permission settings")
+        }
+    }
+
+    fun copyMessageText(text: String) {
+        if (text.isBlank()) return
+        runCatching {
+            val cb = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cb.setPrimaryClip(ClipData.newPlainText("Mikasa message", text))
+            setNotice("Message copied.")
+        }.onFailure {
+            setNotice("Could not copy message.")
+        }
+    }
+
     fun updateSettings(transform: (Settings) -> Settings) {
         val updated = transform(_uiState.value.settings)
         _uiState.update { it.copy(settings = updated) }
@@ -293,7 +329,73 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun submitDraft() {
         val state = _uiState.value
-        submitTurn(state.draft, state.attachment?.dataUrl, speakAfter = state.settings.speakReplies)
+        val trimmed = state.draft.trim()
+        when {
+            trimmed.startsWith("/image ", ignoreCase = true) -> {
+                val prompt = trimmed.substring(7).trim()
+                _uiState.update { it.copy(draft = "", attachment = null, notice = null) }
+                repository.saveDraft("")
+                generateMedia(MediaType.IMAGE, prompt)
+            }
+            trimmed.startsWith("/video ", ignoreCase = true) -> {
+                val prompt = trimmed.substring(7).trim()
+                _uiState.update { it.copy(draft = "", attachment = null, notice = null) }
+                repository.saveDraft("")
+                generateMedia(MediaType.VIDEO, prompt)
+            }
+            else -> {
+                submitTurn(state.draft, state.attachment?.dataUrl, speakAfter = state.settings.speakReplies)
+            }
+        }
+    }
+
+    fun generateMedia(type: MediaType, prompt: String) {
+        val snap = _uiState.value
+        val trimmed = prompt.trim()
+        if (snap.busy) {
+            setNotice("Mikasa is still working.")
+            return
+        }
+        if (trimmed.isEmpty()) {
+            setNotice(if (type == MediaType.IMAGE) "Enter an image prompt." else "Enter a video prompt.")
+            return
+        }
+        val label = if (type == MediaType.IMAGE) "Generate image: $trimmed" else "Generate video: $trimmed"
+        val userMsg = Message(role = "user", text = label)
+        val updated = (snap.messages + userMsg).takeLast(40)
+        _uiState.update { it.copy(busy = true, messages = updated, notice = null) }
+        repository.saveMessages(updated)
+
+        viewModelScope.launch {
+            val result = if (type == MediaType.IMAGE) {
+                aiClient.generateImage(_uiState.value.settings, trimmed)
+            } else {
+                aiClient.generateVideo(_uiState.value.settings, trimmed)
+            }
+            when (result) {
+                is MediaGenResult.Success -> {
+                    val meta = "${result.model} · ${result.latencyMs}ms · ${type.name.lowercase()}"
+                    val reply = Message(
+                        role = "assistant",
+                        text = result.revisedPrompt ?: "Generated ${type.name.lowercase()}",
+                        mediaType = result.mediaType,
+                        mediaUrl = result.mediaUrl,
+                        meta = meta,
+                    )
+                    val newMsgs = (_uiState.value.messages + reply).takeLast(40)
+                    _uiState.update { it.copy(busy = false, messages = newMsgs) }
+                    repository.saveMessages(newMsgs)
+                    pushLog(LogLevel.INFO, "Media · $meta")
+                }
+                is MediaGenResult.Failure -> {
+                    val fail = Message(role = "assistant", text = result.error)
+                    val newMsgs = (_uiState.value.messages + fail).takeLast(40)
+                    _uiState.update { it.copy(busy = false, messages = newMsgs) }
+                    repository.saveMessages(newMsgs)
+                    pushLog(LogLevel.ERROR, result.error)
+                }
+            }
+        }
     }
 
     fun submitPrompt(prompt: String) {
@@ -370,7 +472,14 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                         if (result.usedFallback) add("fallback")
                         add(via)
                     }.joinToString(" · ")
-                    val reply = Message(role = "assistant", text = result.text, meta = meta)
+                    val detected = detectInlineMedia(result.text)
+                    val reply = Message(
+                        role = "assistant",
+                        text = result.text,
+                        mediaType = detected?.first,
+                        mediaUrl = detected?.second,
+                        meta = meta,
+                    )
                     val newMsgs = (_uiState.value.messages + reply).takeLast(40)
                     _uiState.update { it.copy(busy = false, messages = newMsgs) }
                     repository.saveMessages(newMsgs)
@@ -568,6 +677,13 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                 callLine = "Listening",
             )
         }
+        LiveCallForegroundService.start(
+            context = app,
+            phase = CallPhase.LISTENING.label,
+            subtitle = "Listening…",
+            muted = false,
+            showOverlay = _uiState.value.settings.subtitlesOverlayEnabled,
+        )
         beginCallListen()
     }
 
@@ -575,18 +691,22 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
         callActive = false
         voiceController.stopListening()
         ttsController.stop()
+        LiveCallForegroundService.stop(app)
         _uiState.update { it.copy(view = AppView.CHAT, notice = "Call ended.") }
     }
 
     fun toggleCallMute() {
         val nextMuted = !_uiState.value.callMuted
+        val nextPhase = if (nextMuted) CallPhase.MUTED else CallPhase.LISTENING
+        val nextLine = if (nextMuted) "Muted" else "Listening"
         _uiState.update {
             it.copy(
                 callMuted = nextMuted,
-                callPhase = if (nextMuted) CallPhase.MUTED else CallPhase.LISTENING,
-                callLine = if (nextMuted) "Muted" else "Listening",
+                callPhase = nextPhase,
+                callLine = nextLine,
             )
         }
+        syncLiveCallService(nextPhase, nextLine, nextMuted)
         if (nextMuted) {
             voiceController.stopListening()
             ttsController.stop()
@@ -595,19 +715,35 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun syncLiveCallService(phase: CallPhase, subtitle: String, muted: Boolean = _uiState.value.callMuted) {
+        if (!callActive) return
+        LiveCallForegroundService.update(
+            context = app,
+            phase = phase.label,
+            subtitle = subtitle,
+            muted = muted,
+            showOverlay = _uiState.value.settings.subtitlesOverlayEnabled,
+        )
+    }
+
     private fun beginCallListen() {
         if (!callActive || _uiState.value.callMuted || _uiState.value.view != AppView.CALL) return
         _uiState.update { it.copy(callPhase = CallPhase.LISTENING, callLine = "Listening") }
+        syncLiveCallService(CallPhase.LISTENING, "Listening…")
         voiceController.startListening(
             object : SpeechCallbacks {
                 override fun onInterim(text: String) {
-                    if (callActive) _uiState.update { it.copy(callLine = text) }
+                    if (callActive) {
+                        _uiState.update { it.copy(callLine = text) }
+                        syncLiveCallService(CallPhase.LISTENING, text)
+                    }
                 }
 
                 override fun onFinal(text: String) {
                     if (!callActive) return
                     voiceController.stopListening()
                     _uiState.update { it.copy(callLine = text) }
+                    syncLiveCallService(CallPhase.THINKING, text)
                     if (handleVoiceCommand(text)) {
                         if (callActive && _uiState.value.view == AppView.CALL && !_uiState.value.callMuted) {
                             beginCallListen()
@@ -619,6 +755,7 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                         if (!callActive || _uiState.value.view != AppView.CALL) return@submitTurn
                         if (ok) {
                             _uiState.update { it.copy(callPhase = CallPhase.SPEAKING, callLine = replyOrErr) }
+                            syncLiveCallService(CallPhase.SPEAKING, replyOrErr)
                             speakReply(replyOrErr) {
                                 if (callActive && !_uiState.value.callMuted && _uiState.value.view == AppView.CALL) {
                                     beginCallListen()
@@ -626,6 +763,7 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         } else {
                             _uiState.update { it.copy(callLine = replyOrErr) }
+                            syncLiveCallService(CallPhase.LISTENING, replyOrErr)
                             if (callActive && !_uiState.value.callMuted && _uiState.value.view == AppView.CALL) {
                                 beginCallListen()
                             }
@@ -648,6 +786,11 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
                             callPhase = if (isFatal) CallPhase.MUTED else it.callPhase,
                         )
                     }
+                    syncLiveCallService(
+                        if (isFatal) CallPhase.MUTED else _uiState.value.callPhase,
+                        message,
+                        muted = if (isFatal) true else _uiState.value.callMuted,
+                    )
                     if (isFatal) pushLog(LogLevel.WARN, message)
                 }
             }
@@ -658,12 +801,61 @@ class MikasaViewModel(application: Application) : AndroidViewModel(application) 
         val cmd = CommandMatcher.match(raw) ?: return false
         when (cmd) {
             VoiceCommand.OpenSettings -> setView(AppView.SETTINGS)
-            VoiceCommand.OpenChat, VoiceCommand.GoBack -> {
-                if (cmd is VoiceCommand.GoBack && _uiState.value.view == AppView.CHAT) {
-                    MikasaAccessibilityService.performBack()
+            VoiceCommand.OpenChat -> setView(AppView.CHAT)
+            VoiceCommand.GoBack -> {
+                if (_uiState.value.view == AppView.CHAT) {
+                    val ok = MikasaAccessibilityService.performBack()
+                    if (!ok) setNotice("Enable Accessibility Service to navigate back across apps.")
                 } else {
                     setView(AppView.CHAT)
                 }
+            }
+            VoiceCommand.GoHome -> {
+                val ok = MikasaAccessibilityService.performHome()
+                if (!ok) setNotice("Enable Accessibility Service for Home command.")
+                else pushLog(LogLevel.INFO, "Action: Home")
+            }
+            VoiceCommand.OpenRecents -> {
+                val ok = MikasaAccessibilityService.performRecents()
+                if (!ok) setNotice("Enable Accessibility Service for Recents command.")
+                else pushLog(LogLevel.INFO, "Action: Recents")
+            }
+            VoiceCommand.OpenNotifications -> {
+                val ok = MikasaAccessibilityService.performNotifications()
+                if (!ok) setNotice("Enable Accessibility Service for Notifications command.")
+                else pushLog(LogLevel.INFO, "Action: Notifications")
+            }
+            is VoiceCommand.Scroll -> {
+                val ok = MikasaAccessibilityService.performScroll(cmd.direction)
+                if (!ok) setNotice("Enable Accessibility Service to scroll across apps.")
+                else {
+                    setNotice("Scrolled ${cmd.direction}.")
+                    pushLog(LogLevel.INFO, "Action: Scroll ${cmd.direction}")
+                }
+            }
+            is VoiceCommand.Swipe -> {
+                val ok = MikasaAccessibilityService.performSwipe(cmd.direction)
+                if (!ok) setNotice("Enable Accessibility Service to swipe across apps.")
+                else {
+                    setNotice("Swiped ${cmd.direction}.")
+                    pushLog(LogLevel.INFO, "Action: Swipe ${cmd.direction}")
+                }
+            }
+            is VoiceCommand.TapTarget -> {
+                val ok = MikasaAccessibilityService.performTapByText(cmd.label)
+                if (!ok) setNotice("Could not tap \"${cmd.label}\". Check Accessibility Service or label.")
+                else {
+                    setNotice("Tapped \"${cmd.label}\".")
+                    pushLog(LogLevel.INFO, "Action: Tap ${cmd.label}")
+                }
+            }
+            is VoiceCommand.GenerateImage -> {
+                setView(AppView.CHAT)
+                generateMedia(MediaType.IMAGE, cmd.prompt)
+            }
+            is VoiceCommand.GenerateVideo -> {
+                setView(AppView.CHAT)
+                generateMedia(MediaType.VIDEO, cmd.prompt)
             }
             VoiceCommand.EndCall -> endLiveCall()
             VoiceCommand.StartCall -> startLiveCall()

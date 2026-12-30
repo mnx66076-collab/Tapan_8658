@@ -44,12 +44,16 @@ data class ModelPreset(
     val label: String,
 )
 
+enum class MediaType { IMAGE, VIDEO }
+
 data class Settings(
     val provider: ProviderMode = ProviderMode.CUSTOM,
     val baseUrl: String = "https://api.x.ai/v1",
     val apiKey: String = "",
     val model: String = "grok-4.5",
     val fallbackModel: String = "grok-4",
+    val imageModel: String = "grok-2-image",
+    val videoModel: String = "grok-imagine-video",
     val timeoutMs: Int = 12_000,
     val retries: Int = 1,
     val ttsProvider: TtsProvider = TtsProvider.AUTO,
@@ -57,6 +61,7 @@ data class Settings(
     val deviceVoice: String = "",
     val ttsRate: Float = 1.0f,
     val speakReplies: Boolean = false,
+    val subtitlesOverlayEnabled: Boolean = true,
     val skydiveEnabled: Boolean = false,
     val skydiveBaseUrl: String = "https://api.skydive.com/v1",
     val skydiveKey: String = "",
@@ -69,6 +74,8 @@ data class Message(
     val role: String, // "user" | "assistant"
     val text: String,
     val imageDataUrl: String? = null,
+    val mediaType: MediaType? = null,
+    val mediaUrl: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val meta: String? = null,
 )
@@ -98,6 +105,7 @@ data class PermissionsState(
     val microphone: PermState = PermState.UNKNOWN,
     val camera: PermState = PermState.UNKNOWN,
     val notifications: PermState = PermState.UNKNOWN,
+    val overlayGranted: Boolean = false,
     val accessibilityServiceEnabled: Boolean = false,
     val accessibilityServiceConnected: Boolean = false,
 )
@@ -171,6 +179,26 @@ val MODEL_PRESETS = listOf(
     ModelPreset("gpt-4.1-mini", "GPT-4.1 mini"),
     ModelPreset("llama-3.3-70b-versatile", "Llama 3.3 70B"),
 )
+
+val IMAGE_MODEL_PRESETS = listOf(
+    ModelPreset("grok-2-image", "Grok 2 Image"),
+    ModelPreset("gpt-image-1", "GPT Image 1"),
+    ModelPreset("dall-e-3", "DALL-E 3"),
+)
+
+val VIDEO_MODEL_PRESETS = listOf(
+    ModelPreset("grok-imagine-video", "Grok Video"),
+    ModelPreset("sora-2", "Sora 2"),
+)
+
+private val VIDEO_URL_REGEX = Regex("https://[^\\s)\"'>]+\\.(?:mp4|webm|mov)(?:\\?[^\\s)\"'>]*)?", RegexOption.IGNORE_CASE)
+private val IMAGE_URL_REGEX = Regex("https://[^\\s)\"'>]+\\.(?:png|jpe?g|webp|gif)(?:\\?[^\\s)\"'>]*)?", RegexOption.IGNORE_CASE)
+
+fun detectInlineMedia(text: String): Pair<MediaType, String>? {
+    VIDEO_URL_REGEX.find(text)?.value?.let { return MediaType.VIDEO to it }
+    IMAGE_URL_REGEX.find(text)?.value?.let { return MediaType.IMAGE to it }
+    return null
+}
 
 val CLOUD_VOICES = listOf("eve", "ara", "rex", "sal", "leo")
 

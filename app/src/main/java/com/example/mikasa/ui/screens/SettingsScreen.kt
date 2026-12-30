@@ -51,12 +51,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.mikasa.data.CLOUD_VOICES
+import com.example.mikasa.data.IMAGE_MODEL_PRESETS
 import com.example.mikasa.data.LogLevel
 import com.example.mikasa.data.MODEL_PRESETS
 import com.example.mikasa.data.PROVIDER_PRESETS
 import com.example.mikasa.data.ProviderMode
 import com.example.mikasa.data.Settings
 import com.example.mikasa.data.TtsProvider
+import com.example.mikasa.data.VIDEO_MODEL_PRESETS
 import com.example.mikasa.data.formatClock
 import com.example.mikasa.ui.MikasaUiState
 import com.example.mikasa.ui.components.AccessibilityDisclosureDialog
@@ -89,6 +91,7 @@ fun SettingsScreen(
     onRequestMic: () -> Unit,
     onRequestCamera: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onShowAccessibilityDisclosure: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppInfoForRestricted: () -> Unit,
@@ -492,6 +495,63 @@ fun SettingsScreen(
                         checked = settings.speakReplies,
                         onCheckedChange = { checked -> onUpdateSettings { it.copy(speakReplies = checked) } },
                     )
+                    MikasaToggleRow(
+                        label = "Floating live subtitles overlay",
+                        detail = "Shows draggable real-time subtitles over other apps during a live voice call.",
+                        checked = settings.subtitlesOverlayEnabled,
+                        onCheckedChange = { checked -> onUpdateSettings { it.copy(subtitlesOverlayEnabled = checked) } },
+                        testTag = "subtitles_overlay_switch",
+                    )
+                }
+
+                // 3b. Media Models panel (Image & Video generation)
+                MikasaPanel(title = "Media Models") {
+                    MikasaFieldLabel("Image generation model")
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IMAGE_MODEL_PRESETS.forEach { preset ->
+                            MikasaChoiceButton(
+                                text = preset.label,
+                                active = settings.imageModel == preset.id,
+                                onClick = { onUpdateSettings { it.copy(imageModel = preset.id) } },
+                            )
+                        }
+                    }
+                    MikasaTextField(
+                        value = settings.imageModel,
+                        onValueChange = { value -> onUpdateSettings { it.copy(imageModel = value) } },
+                        placeholder = "e.g. grok-2-image, gpt-image-1",
+                        modifier = Modifier.testTag("image_model_input"),
+                    )
+
+                    MikasaFieldLabel("Video generation model")
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        VIDEO_MODEL_PRESETS.forEach { preset ->
+                            MikasaChoiceButton(
+                                text = preset.label,
+                                active = settings.videoModel == preset.id,
+                                onClick = { onUpdateSettings { it.copy(videoModel = preset.id) } },
+                            )
+                        }
+                    }
+                    MikasaTextField(
+                        value = settings.videoModel,
+                        onValueChange = { value -> onUpdateSettings { it.copy(videoModel = value) } },
+                        placeholder = "e.g. grok-imagine-video",
+                        modifier = Modifier.testTag("video_model_input"),
+                    )
+                    Text(
+                        text = "Use the Camera menu, type /image or /video, or say \"generate image of …\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MikasaMuted,
+                    )
                 }
 
                 // 4. Skydive panel
@@ -631,7 +691,7 @@ fun SettingsScreen(
                             color = MikasaMuted,
                         )
                         Text(
-                            text = "3. Use Map or Select in chat, or say \"open settings\", \"code mode\", \"back\", or \"start call\".",
+                            text = "3. Cross-app voice commands: \"scroll down\", \"scroll up\", \"swipe left/right\", \"tap <button>\", \"home\", \"recents\", \"notifications\", or \"back\".",
                             style = MaterialTheme.typography.bodySmall,
                             color = MikasaMuted,
                         )
@@ -643,6 +703,12 @@ fun SettingsScreen(
                     PermissionRow("Microphone", perms.microphone.label, onRequestMic, "allow_mic_button")
                     PermissionRow("Camera", perms.camera.label, onRequestCamera, "allow_camera_button")
                     PermissionRow("Notifications", perms.notifications.label, onRequestNotifications, "allow_notif_button")
+                    PermissionRow(
+                        label = "Overlay Subtitles",
+                        status = if (perms.overlayGranted) "Allowed" else "Off",
+                        onAllow = onOpenOverlaySettings,
+                        testTag = "allow_overlay_button",
+                    )
                     PermissionRow(
                         label = "Accessibility Service",
                         status = if (perms.accessibilityServiceConnected) "Active" else if (perms.accessibilityServiceEnabled) "Enabled" else "Off",

@@ -1,11 +1,16 @@
 package com.example.mikasa.ui.screens
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,11 +38,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -58,20 +66,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.mikasa.R
 import com.example.mikasa.data.AgentMode
+import com.example.mikasa.data.MediaType
 import com.example.mikasa.data.Message
 import com.example.mikasa.data.SelectedNode
 import com.example.mikasa.data.SkydiveState
 import com.example.mikasa.data.formatClock
 import com.example.mikasa.ui.MikasaUiState
+import com.example.mikasa.ui.components.MikasaPrimaryButton
+import com.example.mikasa.ui.components.MikasaTextField
 import com.example.mikasa.ui.theme.MikasaAccent
 import com.example.mikasa.ui.theme.MikasaAccentFg
 import com.example.mikasa.ui.theme.MikasaBg
@@ -95,6 +112,8 @@ fun ChatScreen(
     onMicClick: () -> Unit,
     onCameraClick: () -> Unit,
     onPhotoPickerClick: () -> Unit,
+    onGenerateMedia: (MediaType, String) -> Unit,
+    onCopyMessage: (String) -> Unit,
     onSelectMode: (AgentMode) -> Unit,
     onOpenSettings: () -> Unit,
     onStartCall: () -> Unit,
@@ -109,7 +128,106 @@ fun ChatScreen(
 ) {
     var modeMenuOpen by remember { mutableStateOf(false) }
     var mediaMenuOpen by remember { mutableStateOf(false) }
+    var pendingMediaType by remember { mutableStateOf<MediaType?>(null) }
+    var mediaPromptDraft by remember { mutableStateOf("") }
+    var fullscreenImage by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+
+    if (pendingMediaType != null) {
+        val targetType = pendingMediaType!!
+        AlertDialog(
+            onDismissRequest = { pendingMediaType = null },
+            containerColor = MikasaElevated,
+            title = {
+                Text(
+                    text = if (targetType == MediaType.IMAGE) "Generate Image" else "Generate Video",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MikasaFg,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (targetType == MediaType.IMAGE) {
+                            "Uses model: ${state.settings.imageModel.ifBlank { "grok-2-image" }}"
+                        } else {
+                            "Uses model: ${state.settings.videoModel.ifBlank { "grok-imagine-video" }}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MikasaMuted,
+                    )
+                    MikasaTextField(
+                        value = mediaPromptDraft,
+                        onValueChange = { mediaPromptDraft = it },
+                        placeholder = if (targetType == MediaType.IMAGE) "Describe the image…" else "Describe the video scene…",
+                        singleLine = false,
+                        modifier = Modifier.testTag("media_prompt_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                MikasaPrimaryButton(
+                    text = "Generate",
+                    enabled = mediaPromptDraft.isNotBlank(),
+                    onClick = {
+                        val prompt = mediaPromptDraft.trim()
+                        mediaPromptDraft = ""
+                        pendingMediaType = null
+                        onGenerateMedia(targetType, prompt)
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMediaType = null }) {
+                    Text("Cancel", color = MikasaMuted)
+                }
+            },
+        )
+    }
+
+    if (fullscreenImage != null) {
+        val imgSrc = fullscreenImage!!
+        Dialog(
+            onDismissRequest = { fullscreenImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MikasaBg.copy(alpha = 0.96f))
+                    .clickable { fullscreenImage = null },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (imgSrc.startsWith("data:image")) {
+                    val bmp = remember(imgSrc) { decodeDataUrlBitmap(imgSrc) }
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Fullscreen generated image",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                        )
+                    }
+                } else {
+                    AsyncImage(
+                        model = imgSrc,
+                        contentDescription = "Fullscreen image",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { fullscreenImage = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(16.dp),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close preview", tint = MikasaFg)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(state.messages.size, state.busy) {
         val total = state.messages.size + if (state.busy) 1 else 0
@@ -245,6 +363,23 @@ fun ChatScreen(
                         onClick = {
                             mediaMenuOpen = false
                             onPhotoPickerClick()
+                        },
+                    )
+                    HorizontalDivider(color = MikasaLine, modifier = Modifier.padding(vertical = 4.dp))
+                    DropdownMenuItem(
+                        text = { Text("Generate image", color = MikasaFg) },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, tint = MikasaAccent) },
+                        onClick = {
+                            mediaMenuOpen = false
+                            pendingMediaType = MediaType.IMAGE
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Generate video", color = MikasaFg) },
+                        leadingIcon = { Icon(Icons.Filled.Videocam, null, tint = MikasaAccent) },
+                        onClick = {
+                            mediaMenuOpen = false
+                            pendingMediaType = MediaType.VIDEO
                         },
                     )
                 }
@@ -524,7 +659,11 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(state.messages, key = { it.id }) { msg ->
-                        MessageItem(message = msg)
+                        MessageItem(
+                            message = msg,
+                            onCopy = { onCopyMessage(msg.text) },
+                            onOpenImage = { url -> fullscreenImage = url },
+                        )
                     }
                     if (state.busy) {
                         item(key = "thinking") {
@@ -725,9 +864,22 @@ fun ChatScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageItem(message: Message) {
+private fun MessageItem(
+    message: Message,
+    onCopy: () -> Unit,
+    onOpenImage: (String) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
     val isUser = message.role == "user"
+    val longPressCopy: () -> Unit = {
+        if (message.text.isNotBlank()) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onCopy()
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
@@ -736,7 +888,12 @@ private fun MessageItem(message: Message) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MikasaSubtle,
-                modifier = Modifier.padding(start = 40.dp),
+                modifier = Modifier
+                    .padding(start = 40.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = longPressCopy,
+                    ),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     if (!message.imageDataUrl.isNullOrBlank()) {
@@ -751,7 +908,8 @@ private fun MessageItem(message: Message) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 180.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenImage(message.imageDataUrl) },
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                         }
@@ -774,14 +932,80 @@ private fun MessageItem(message: Message) {
                 }
             }
         } else {
-            Column(modifier = Modifier.padding(end = 32.dp)) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MikasaFg,
-                )
+            Column(
+                modifier = Modifier
+                    .padding(end = 32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = longPressCopy,
+                    )
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Inline generated or linked media
+                if (!message.mediaUrl.isNullOrBlank() && message.mediaType == MediaType.IMAGE) {
+                    val mediaUrl = message.mediaUrl
+                    if (mediaUrl.startsWith("data:image")) {
+                        val bmp = remember(mediaUrl) { decodeDataUrlBitmap(mediaUrl) }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Generated image",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenImage(mediaUrl) },
+                            )
+                        }
+                    } else {
+                        AsyncImage(
+                            model = mediaUrl,
+                            contentDescription = "Fetched image",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MikasaElevated)
+                                .clickable { onOpenImage(mediaUrl) },
+                        )
+                    }
+                } else if (!message.mediaUrl.isNullOrBlank() && message.mediaType == MediaType.VIDEO) {
+                    val videoUrl = message.mediaUrl
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MikasaElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoURI(Uri.parse(videoUrl))
+                                    setOnErrorListener { _, _, _ -> true }
+                                    seekTo(1)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MikasaFg,
+                    )
+                }
                 if (!message.meta.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = message.meta,
                         style = MaterialTheme.typography.labelSmall,

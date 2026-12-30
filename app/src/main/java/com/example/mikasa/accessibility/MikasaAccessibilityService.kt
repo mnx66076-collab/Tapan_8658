@@ -133,6 +133,148 @@ class MikasaAccessibilityService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_HOME)
     }.getOrDefault(false)
 
+    fun performSafeRecents(): Boolean = runCatching {
+        performGlobalAction(GLOBAL_ACTION_RECENTS)
+    }.getOrDefault(false)
+
+    fun performSafeNotifications(): Boolean = runCatching {
+        performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    }.getOrDefault(false)
+
+    fun performSwipeGesture(direction: String): Boolean {
+        return try {
+            val dm = resources.displayMetrics
+            val w = dm.widthPixels.toFloat().coerceAtLeast(320f)
+            val h = dm.heightPixels.toFloat().coerceAtLeast(480f)
+            val (sx, sy, ex, ey) = when (direction.lowercase()) {
+                "down" -> listOf(w * 0.5f, h * 0.72f, w * 0.5f, h * 0.25f) // scroll content down
+                "up" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.76f)   // scroll content up
+                "left" -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
+                "right" -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+                else -> return false
+            }
+            val path = android.graphics.Path().apply {
+                moveTo(sx, sy)
+                lineTo(ex, ey)
+            }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 280L)
+            val gesture = android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(stroke)
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Swipe gesture failed for $direction", e)
+            false
+        }
+    }
+
+    fun performScroll(direction: String): Boolean {
+        val dir = direction.lowercase()
+        val action = when (dir) {
+            "down", "right" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            "up", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            else -> return false
+        }
+        val scrolledNode = runCatching {
+            val root = rootInActiveWindow ?: return@runCatching false
+            val ok = tryScrollRecursive(root, action, 0)
+            recycleSafe(root)
+            ok
+        }.getOrDefault(false)
+        return if (scrolledNode) true else performSwipeGesture(dir)
+    }
+
+    private fun tryScrollRecursive(node: AccessibilityNodeInfo?, action: Int, depth: Int): Boolean {
+        if (node == null || depth > MAX_DEPTH) return false
+        if (node.isScrollable && node.performAction(action)) return true
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val ok = tryScrollRecursive(child, action, depth + 1)
+            recycleSafe(child)
+            if (ok) return true
+        }
+        return false
+    }
+
+    fun performTapByText(targetQuery: String): Boolean {
+        val query = targetQuery.trim().lowercase()
+        if (query.isEmpty()) return false
+        return try {
+            val root = rootInActiveWindow ?: return false
+            val matched = findMatchingNode(root, query, exactOnly = true, depth = 0)
+                ?: findMatchingNode(root, query, exactOnly = false, depth = 0)
+            val tapped = if (matched != null) {
+                var clickable: AccessibilityNodeInfo? = matched
+                var hops = 0
+                while (clickable != null && !clickable.isClickable && hops < 4) {
+                    clickable = clickable.parent
+                    hops++
+                }
+                val clicked = if (clickable != null && clickable.isClickable) {
+                    clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } else {
+                    false
+                }
+                if (!clicked) {
+                    val rect = android.graphics.Rect()
+                    matched.getBoundsInScreen(rect)
+                    if (!rect.isEmpty) {
+                        performTapAt(rect.exactCenterX(), rect.exactCenterY())
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            } else {
+                false
+            }
+            recycleSafe(root)
+            tapped
+        } catch (e: Exception) {
+            Log.w(TAG, "Tap by text failed for '$targetQuery'", e)
+            false
+        }
+    }
+
+    private fun findMatchingNode(
+        node: AccessibilityNodeInfo?,
+        query: String,
+        exactOnly: Boolean,
+        depth: Int,
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > MAX_DEPTH) return null
+        val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+        val matches = if (exactOnly) {
+            text == query || desc == query
+        } else {
+            (text.isNotEmpty() && text.contains(query)) || (desc.isNotEmpty() && desc.contains(query))
+        }
+        if (matches) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findMatchingNode(child, query, exactOnly, depth + 1)
+            if (found != null) return found
+            recycleSafe(child)
+        }
+        return null
+    }
+
+    fun performTapAt(x: Float, y: Float): Boolean {
+        return try {
+            val path = android.graphics.Path().apply { moveTo(x, y) }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 60L)
+            val gesture = android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(stroke)
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Tap gesture failed at ($x,$y)", e)
+            false
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun recycleSafe(node: AccessibilityNodeInfo?) {
         if (node == null) return
@@ -144,7 +286,7 @@ class MikasaAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "MikasaA11y"
         private const val MAX_NODES = 40
-        private const val MAX_DEPTH = 10
+        private const val MAX_DEPTH = 12
 
         @Volatile
         private var instance: MikasaAccessibilityService? = null
@@ -168,6 +310,16 @@ class MikasaAccessibilityService : AccessibilityService() {
         fun performBack(): Boolean = instance?.performSafeGlobalBack() ?: false
 
         fun performHome(): Boolean = instance?.performSafeHome() ?: false
+
+        fun performRecents(): Boolean = instance?.performSafeRecents() ?: false
+
+        fun performNotifications(): Boolean = instance?.performSafeNotifications() ?: false
+
+        fun performScroll(direction: String): Boolean = instance?.performScroll(direction) ?: false
+
+        fun performSwipe(direction: String): Boolean = instance?.performSwipeGesture(direction) ?: false
+
+        fun performTapByText(target: String): Boolean = instance?.performTapByText(target) ?: false
 
         fun isServiceEnabled(context: Context): Boolean {
             return try {

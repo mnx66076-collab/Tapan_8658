@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
                                     vm.onPermissionResult("notifications", true)
                                 }
                             },
+                            onOpenOverlaySettings = vm::openOverlayPermissionSettings,
                             onShowAccessibilityDisclosure = vm::showAccessibilityDisclosure,
                             onOpenAccessibilitySettings = vm::openAccessibilitySettings,
                             onOpenAppInfoForRestricted = vm::openAppInfoForRestrictedSettings,
@@ -175,6 +176,8 @@ class MainActivity : ComponentActivity() {
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
+                            onGenerateMedia = vm::generateMedia,
+                            onCopyMessage = vm::copyMessageText,
                             onSelectMode = vm::setMode,
                             onOpenSettings = { vm.setView(AppView.SETTINGS) },
                             onStartCall = { ensureMicThen { vm.startLiveCall() } },

@@ -28,6 +28,8 @@ class SettingsRepository(context: Context) {
             apiKey = KeystoreCrypto.decrypt(prefs.getString(KEY_API_KEY, "") ?: ""),
             model = prefs.getString(KEY_MODEL, "grok-4.5") ?: "grok-4.5",
             fallbackModel = prefs.getString(KEY_FALLBACK_MODEL, "grok-4") ?: "grok-4",
+            imageModel = prefs.getString(KEY_IMAGE_MODEL, "grok-2-image") ?: "grok-2-image",
+            videoModel = prefs.getString(KEY_VIDEO_MODEL, "grok-imagine-video") ?: "grok-imagine-video",
             timeoutMs = prefs.getInt(KEY_TIMEOUT_MS, 12_000).coerceIn(4_000, 60_000),
             retries = prefs.getInt(KEY_RETRIES, 1).coerceIn(0, 3),
             ttsProvider = prefs.getString(KEY_TTS_PROVIDER, null)
@@ -37,6 +39,7 @@ class SettingsRepository(context: Context) {
             deviceVoice = prefs.getString(KEY_DEVICE_VOICE, "") ?: "",
             ttsRate = prefs.getFloat(KEY_TTS_RATE, 1.0f).coerceIn(0.6f, 1.6f),
             speakReplies = prefs.getBoolean(KEY_SPEAK_REPLIES, false),
+            subtitlesOverlayEnabled = prefs.getBoolean(KEY_SUBTITLES_OVERLAY, true),
             skydiveEnabled = prefs.getBoolean(KEY_SKYDIVE_ENABLED, false),
             skydiveBaseUrl = prefs.getString(KEY_SKYDIVE_BASE_URL, "https://api.skydive.com/v1")
                 ?: "https://api.skydive.com/v1",
@@ -94,6 +97,8 @@ class SettingsRepository(context: Context) {
             .putString(KEY_API_KEY, KeystoreCrypto.encrypt(settings.apiKey))
             .putString(KEY_MODEL, settings.model)
             .putString(KEY_FALLBACK_MODEL, settings.fallbackModel)
+            .putString(KEY_IMAGE_MODEL, settings.imageModel)
+            .putString(KEY_VIDEO_MODEL, settings.videoModel)
             .putInt(KEY_TIMEOUT_MS, settings.timeoutMs)
             .putInt(KEY_RETRIES, settings.retries)
             .putString(KEY_TTS_PROVIDER, settings.ttsProvider.name)
@@ -101,6 +106,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_DEVICE_VOICE, settings.deviceVoice)
             .putFloat(KEY_TTS_RATE, settings.ttsRate)
             .putBoolean(KEY_SPEAK_REPLIES, settings.speakReplies)
+            .putBoolean(KEY_SUBTITLES_OVERLAY, settings.subtitlesOverlayEnabled)
             .putBoolean(KEY_SKYDIVE_ENABLED, settings.skydiveEnabled)
             .putString(KEY_SKYDIVE_BASE_URL, settings.skydiveBaseUrl)
             .putString(KEY_SKYDIVE_KEY, KeystoreCrypto.encrypt(settings.skydiveKey))
@@ -126,6 +132,10 @@ class SettingsRepository(context: Context) {
                     put("role", msg.role)
                     put("text", msg.text.take(6000))
                     put("createdAt", msg.createdAt)
+                    if (msg.mediaType != null) put("mediaType", msg.mediaType.name)
+                    if (!msg.mediaUrl.isNullOrBlank() && msg.mediaUrl.startsWith("https://")) {
+                        put("mediaUrl", msg.mediaUrl)
+                    }
                     if (msg.meta != null) put("meta", msg.meta)
                 }
             )
@@ -187,12 +197,17 @@ class SettingsRepository(context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
+                    val mediaType = obj.optString("mediaType").takeIf { it.isNotEmpty() }
+                        ?.let { runCatching { MediaType.valueOf(it) }.getOrNull() }
+                    val mediaUrl = obj.optString("mediaUrl").takeIf { it.isNotEmpty() }
                     add(
                         Message(
                             id = obj.optString("id", newId()),
                             role = obj.optString("role", "assistant"),
                             text = obj.optString("text", ""),
                             imageDataUrl = null,
+                            mediaType = mediaType,
+                            mediaUrl = mediaUrl,
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                             meta = obj.optString("meta").takeIf { it.isNotEmpty() },
                         )
@@ -258,6 +273,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_API_KEY = "api_key_enc"
         private const val KEY_MODEL = "model"
         private const val KEY_FALLBACK_MODEL = "fallback_model"
+        private const val KEY_IMAGE_MODEL = "image_model"
+        private const val KEY_VIDEO_MODEL = "video_model"
         private const val KEY_TIMEOUT_MS = "timeout_ms"
         private const val KEY_RETRIES = "retries"
         private const val KEY_TTS_PROVIDER = "tts_provider"
@@ -265,6 +282,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_DEVICE_VOICE = "device_voice"
         private const val KEY_TTS_RATE = "tts_rate"
         private const val KEY_SPEAK_REPLIES = "speak_replies"
+        private const val KEY_SUBTITLES_OVERLAY = "subtitles_overlay_enabled"
         private const val KEY_SKYDIVE_ENABLED = "skydive_enabled"
         private const val KEY_SKYDIVE_BASE_URL = "skydive_base_url"
         private const val KEY_SKYDIVE_KEY = "skydive_key_enc"
